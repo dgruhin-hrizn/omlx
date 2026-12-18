@@ -2581,7 +2581,7 @@ def test_qwen4_quantized_mrope_prefill_uses_gathered_path_and_matches_reference(
 
 @pytest.mark.usefixtures("nax_verify")
 @pytest.mark.parametrize("rows", [2, 3, 4, 8])
-@pytest.mark.parametrize("past", [32767, 131079])
+@pytest.mark.parametrize("past", [131079, 255145])
 def test_long_verify_masks_match_serial_selection(rows, past):
     blocks = (past + rows) // RATIO
     k1, k2 = mx.random.split(mx.random.key(rows))
@@ -2601,3 +2601,14 @@ def test_long_verify_masks_match_serial_selection(rows, past):
         )
         assert mx.array_equal(masks[row, :end], expected.reshape(-1)).item()
         assert not mx.any(masks[row, end:]).item()
+
+
+@pytest.mark.usefixtures("nax_verify")
+def test_verify_masks_leave_the_last_supported_block_to_decode():
+    query = mx.zeros((1, 4, 2, 128), dtype=mx.bfloat16)
+    pooled = mx.zeros((1, 32769, 128), dtype=mx.bfloat16)
+    verify = language.qsa_verify.verify_masks
+    assert verify(query, pooled, 131073, RATIO, TOPK) is None
+    masks = verify(query, pooled, 131074, RATIO, TOPK)
+    assert masks is not None
+    assert mx.sum(masks, axis=1).tolist() == [2048 + 3, 2048]

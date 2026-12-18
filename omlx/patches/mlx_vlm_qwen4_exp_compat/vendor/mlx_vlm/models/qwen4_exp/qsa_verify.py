@@ -429,7 +429,8 @@ def verify_masks(query, pooled, past, ratio, topk):
         or (heads, dim, ratio, topk) != (4, 128, qsa_nax.COMPRESS, qsa_nax.TOPK)
         or query.dtype != mx.bfloat16
         or pooled.dtype != query.dtype
-        or not 8192 <= blocks <= min(_MAX_BLOCKS, pooled.shape[1])
+        or qsa_fast._select_per_thread(blocks) is not None
+        or blocks > min(_MAX_BLOCKS, pooled.shape[1])
         or not mx.config.get("MLX_ENABLE_TF32", 1)
         or not qsa_nax.nax_available()
     ):
