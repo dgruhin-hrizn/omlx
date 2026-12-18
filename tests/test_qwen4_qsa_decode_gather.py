@@ -2577,3 +2577,27 @@ def test_qwen4_quantized_mrope_prefill_uses_gathered_path_and_matches_reference(
     diff = (actual - reference).astype(mx.float32)
     rel_err = mx.linalg.norm(diff) / mx.linalg.norm(reference.astype(mx.float32))
     assert rel_err.item() < 1e-2
+
+
+@pytest.mark.usefixtures("nax_verify")
+@pytest.mark.parametrize("rows", [2, 3, 4, 8])
+@pytest.mark.parametrize("past", [32767, 131079])
+def test_long_verify_masks_match_serial_selection(rows, past):
+    blocks = (past + rows) // RATIO
+    k1, k2 = mx.random.split(mx.random.key(rows))
+    query = mx.random.normal((1, rows, 4, 128), key=k1).astype(mx.bfloat16)
+    pooled = mx.random.normal((1, blocks, 128), key=k2).astype(mx.bfloat16)
+    query[:, 0] = 0
+    query = query.transpose(0, 2, 1, 3)
+    masks = language.qsa_verify.verify_masks(query, pooled, past, RATIO, TOPK)
+    assert masks is not None
+    indexer = SimpleNamespace(head_dim=128, compress_ratio=RATIO, block_topk=TOPK)
+    for row in range(rows):
+        end = past + row + 1
+        bank = pooled[:, None, : end // RATIO].astype(mx.float32)
+        scores = query[:, :, row : row + 1].astype(mx.float32) @ bank.swapaxes(-1, -2)
+        expected = language.Qwen4ExpQSAIndexer._selection_mask(
+            indexer, scores, end - 1, end, end // RATIO
+        )
+        assert mx.array_equal(masks[row, :end], expected.reshape(-1)).item()
+        assert not mx.any(masks[row, end:]).item()

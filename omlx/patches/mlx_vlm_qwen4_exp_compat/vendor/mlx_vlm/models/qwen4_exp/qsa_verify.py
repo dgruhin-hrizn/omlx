@@ -399,3 +399,49 @@ def long_batch_attention(
         return None
     selected = _select_blocks(index_queries, pooled, ends)
     return _attend(queries, keys, values, selected, ends, paddings, scale)
+
+
+@cache
+def _mask_kernel():
+    return mx.fast.metal_kernel(
+        name="omlx_qwen4_verify_mask",
+        input_names=["selected", "past"],
+        output_names=["masks"],
+        source=r"""
+            const uint row = thread_position_in_grid.y;
+            const uint block = thread_position_in_grid.x;
+            const uint end = past[0] + row + 1;
+            device bool* mask = masks + row * (past[0] + selected_shape[0]);
+            const uint first = selected[row * TOPK + block] * R;
+            for (uint j = 0; j < R; ++j) mask[first + j] = true;
+            if (block < end % R) mask[end - 1 - block] = true;
+        """,
+    )
+
+
+def verify_masks(query, pooled, past, ratio, topk):
+    """Select a causal mask per speculative row with serial decode rounding."""
+    batch, heads, rows, dim = query.shape
+    blocks = (past + rows) // ratio
+    if (
+        qsa_fast._DECODE_SELECT_DISABLED
+        or batch != 1
+        or (heads, dim, ratio, topk) != (4, 128, qsa_nax.COMPRESS, qsa_nax.TOPK)
+        or query.dtype != mx.bfloat16
+        or pooled.dtype != query.dtype
+        or not 8192 <= blocks <= min(_MAX_BLOCKS, pooled.shape[1])
+        or not mx.config.get("MLX_ENABLE_TF32", 1)
+        or not qsa_nax.nax_available()
+    ):
+        return None
+    ends = list(range(past + 1, past + rows + 1))
+    selected = _select_blocks(query, pooled, ends)
+    return _mask_kernel()(
+        inputs=[selected, mx.array([past], dtype=mx.int32)],
+        template=[("TOPK", topk), ("R", ratio)],
+        grid=(topk, rows, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(rows, past + rows)],
+        output_dtypes=[mx.bool_],
+        init_value=0,
+    )[0]

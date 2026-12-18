@@ -76,7 +76,7 @@ from .qsa_fast import (
     masked_decode_sdpa_rows,
     pool_completed_index_keys,
 )
-from . import attn_fused, hc_fused
+from . import attn_fused, hc_fused, qsa_verify
 
 _ORIGINAL_DECODE_SELECT_MASK = decode_block_selection_mask
 
@@ -2900,20 +2900,28 @@ class Qwen4ExpAttention(Qwen3_5Attention):
             if masks_2d is None and batched_indexer_scores_exact(
                 index_queries.dtype, indexer.n_heads, indexer.head_dim, length
             ):
-                max_blocks = n_last // indexer.compress_ratio
-                pooled_keys = mx.expand_dims(
-                    raw_pooled_keys[:, :max_blocks], axis=1
-                ).astype(mx.float32)
-                all_scores = index_queries.astype(mx.float32) @ pooled_keys.transpose(
-                    0, 1, 3, 2
+                masks_2d = qsa_verify.verify_masks(
+                    index_queries,
+                    raw_pooled_keys,
+                    past_len,
+                    indexer.compress_ratio,
+                    indexer.block_topk,
                 )
-                masks_2d = decode_block_selection_masks_rows(
-                    all_scores,
-                    head_dim=indexer.head_dim,
-                    past_len=past_len,
-                    compress_ratio=indexer.compress_ratio,
-                    block_topk=indexer.block_topk,
-                )
+                if masks_2d is None:
+                    max_blocks = n_last // indexer.compress_ratio
+                    pooled_keys = mx.expand_dims(
+                        raw_pooled_keys[:, :max_blocks], axis=1
+                    ).astype(mx.float32)
+                    all_scores = index_queries.astype(mx.float32) @ pooled_keys.transpose(
+                        0, 1, 3, 2
+                    )
+                    masks_2d = decode_block_selection_masks_rows(
+                        all_scores,
+                        head_dim=indexer.head_dim,
+                        past_len=past_len,
+                        compress_ratio=indexer.compress_ratio,
+                        block_topk=indexer.block_topk,
+                    )
         if masks_2d is None:
             pooled_keys = mx.expand_dims(raw_pooled_keys, axis=1).astype(mx.float32)
             row_masks = []
